@@ -61,11 +61,11 @@ fn write_msgs(path: &mut PathBuf, msg: &[u8]) -> Result<()> {
         .unwrap();
 
     // appending to the log file
-    while count < 100000 {
+    while count < 10000 {
         let file_size = file.metadata().unwrap().len();
     
         if file_size >= SEGMENT_MAX_SIZE {
-            path.set_file_name(format!("{:020}", count));
+            path.set_file_name(format!("{:020}.log", count));
             
             file = OpenOptions::new()
                 .create(true)
