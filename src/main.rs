@@ -1,7 +1,7 @@
 // TODO: Add CI using git actions after 1st feature.
 
 use std::{
-    fs::{self, File, OpenOptions }, io::{ Read, Result, Write }, path::PathBuf, time::Instant
+    fs::{self, File, OpenOptions }, io::{ Read, Result, Write }, path::{ PathBuf}, time::Instant
 };
 
 static LOREM_IPSUM: &str = "Lorem ipsum dolor sit amet, consectetur adipisicing elit, sed do eiusmod
@@ -11,7 +11,7 @@ consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse
 cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non
 proident.\n";
 
-const SEGMENT_MAX_SIZE: u64 = 1_024_000; // (1024 * 1024 => 1MB) 
+const SEGMENT_MAX_SIZE: u64 = 1_048_567; // (1024 * 1024 => 1MB) 
 
 // TODO: add offset dir
 // TODO: add offset reading writing fn
@@ -19,36 +19,35 @@ const SEGMENT_MAX_SIZE: u64 = 1_024_000; // (1024 * 1024 => 1MB)
 // DONE: add file naming logic using max file size and number of msgs(offset)
 
 
-fn main() {
-    let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    path.push("data");
-    path.push("logs");
-
-    let mut p = path.clone();
+fn main() -> Result<()> {
+    let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
 
     let start_p = Instant::now();
     // writing 
-    write_msgs(&mut path, LOREM_IPSUM.as_bytes()).unwrap();
+    write_msgs(&mut dir, LOREM_IPSUM.as_bytes())?;
     
     println!("Producer time for 10,000 enteries: {}", start_p.elapsed().as_secs());
     
     let start_c = Instant::now();
     //consuming
-    consume_msgs(&mut p).unwrap();
+    consume_msgs(&mut dir)?;
 
-     println!("Consumer time for 10,000 enteries: {}", start_c.elapsed().as_secs());
+    println!("Consumer time for 10,000 enteries: {}", start_c.elapsed().as_secs());
+    Ok(())
 }
 
-fn write_msgs(path: &mut PathBuf, msg: &[u8]) -> Result<()> {
+fn write_msgs(dir: &mut PathBuf, msg: &[u8]) -> Result<()> {
+    dir.push("logs"); // segments will be added here 
     //msg counter
     let mut count = 0;
+
     // the very first log file
-    path.push(format!("{:020}.log", count));
+    dir.push(format!("{:020}.log", count));
 
     // create the data dir. if not exists of disk
-    if !path.is_file() {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
+    if !dir.is_file() {
+        if let Some(parent) = dir.parent() {
+            fs::create_dir_all(parent)?;
         }
     } else {
         println!("dir already created")
@@ -58,29 +57,28 @@ fn write_msgs(path: &mut PathBuf, msg: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&path)
-        .unwrap();
+        .open(&dir)?;
+
+    let mut file_size = file.metadata()?.len();
 
     // appending to the log file
     while count < 10000 {
-        let file_size = file.metadata().unwrap().len();
-    
         if file_size >= SEGMENT_MAX_SIZE {
-            path.set_file_name(format!("{:020}.log", count));
+            dir.push(format!("{:020}.log", count));
             
             file = OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(&path)
-                .unwrap();
+                .open(&dir)?;
         }
 
         match file.write_all(msg) {
-            Ok(_) => println!("successfully written to {}", path.display()),
-            Err(e) => panic!("couldn't write to {}, {}", path.display(), e)
+            Ok(_) => println!("successfully written to {}", dir.display()),
+            Err(e) => panic!("couldn't write to {}, {}", dir.display(), e)
         };
 
         count += 1;
+        file_size += 4096 // incrementing the file size by 4KB
     }
     
     
@@ -88,6 +86,7 @@ fn write_msgs(path: &mut PathBuf, msg: &[u8]) -> Result<()> {
 }
 
 fn consume_msgs(dir: &mut PathBuf) -> Result<()>{
+    dir.push("logs"); // contains segments
     // reading the logs directory
     let mut segments : Vec<PathBuf>= fs::read_dir(&dir)?
         .map(|e| e.map(|e| e.path()))
@@ -100,8 +99,7 @@ fn consume_msgs(dir: &mut PathBuf) -> Result<()>{
     let mut consumer_file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open("output.log")
-        .unwrap();
+        .open("output.log")?;
 
     // 4 kb buffer
     let mut buf = [0u8; 4096]; // 4KB chunks
@@ -111,15 +109,16 @@ fn consume_msgs(dir: &mut PathBuf) -> Result<()>{
     for segment in segments {
         // each file size is 1 MB
         // and each chunk read is 4KB
-        // so each file contain maximum 250
-        let mut file = File::open(segment).unwrap();
+        // so each file contain maximum 250 chunks
+        let mut file = File::open(segment)?;
 
         loop {
             let bytes = file.read(&mut buf)?;
             if bytes == 0 { break } // EOF
-            consumer_file.write_all(&buf[..bytes]).unwrap()
+            consumer_file.write_all(&buf[..bytes])?
         }
     }
 
     Ok(())
 }
+
