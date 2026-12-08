@@ -2,7 +2,7 @@
 // every ~4KB written to the segment we append one entry:
 //
 // SPARSE INDEX STRUCTURE:
-//   [OFFSET u64][BYTE POS u64]  "always 16 bytes in .index file"
+//   [OFFSET u64][BYTE POS u64] = always 16 bytes in .index file
 //
 // loaded as Vec<(u64, u64)>, sorted by offset, binary searched with lookup().
 
@@ -14,8 +14,8 @@ use std::{
 
 pub fn write_idx_entry(idx_file: &mut File, off: &u64, b_pos: &u64) -> Result<()> {
     let mut rec = [0u8; 16];
-    rec[..8].copy_from_slice(&off.to_le_bytes());
-    rec[8..].copy_from_slice(&b_pos.to_le_bytes());
+    rec[..8].copy_from_slice(&off.to_be_bytes());
+    rec[8..].copy_from_slice(&b_pos.to_be_bytes());
     idx_file.write_all(&rec)
 }
 
@@ -33,8 +33,8 @@ pub fn load_idx(path: &Path, log_len: u64, repair: bool) -> Result<Vec<(u64, u64
 
     let mut entries: Vec<(u64, u64)> = Vec::with_capacity(bytes.len() / 16);
     for chunk in bytes.chunks_exact(16) {
-        let off = u64::from_le_bytes(chunk[..8].try_into().unwrap());
-        let b_pos = u64::from_le_bytes(chunk[8..16].try_into().unwrap());
+        let off = u64::from_be_bytes(chunk[..8].try_into().unwrap());
+        let b_pos = u64::from_be_bytes(chunk[8..16].try_into().unwrap());
         if b_pos >= log_len {
             break;
         }
