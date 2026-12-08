@@ -1,9 +1,18 @@
-// record format
-// [offset u64 BE][len u32 BE][crc32 u32 BE][payload]
+// Record format
+/*
+    [offset u64 BE][len u32 BE][crc32 u32 BE][payload]
+
+    {
+        offset: u64 big-endian
+        len: 32 big-endian
+        crc32: u32 big-endian
+        payload: Payload
+    }
+*/
 
 use std::io::{ErrorKind, Read, Result};
 
-use crate::config::SystemConfig;
+use crate::config::{SystemConfig, RECORD_HEADER_LEN};
 
 pub fn encode_record(offset: u64, payload: &[u8], config: &SystemConfig) -> Result<Vec<u8>> {
     if payload.len() > config.max_record_len as usize {
@@ -13,7 +22,7 @@ pub fn encode_record(offset: u64, payload: &[u8], config: &SystemConfig) -> Resu
         ));
     }
 
-    let mut bytes = Vec::with_capacity(config.record_header_len as usize + payload.len());
+    let mut bytes = Vec::with_capacity(RECORD_HEADER_LEN as usize + payload.len());
     bytes.extend_from_slice(&offset.to_be_bytes());
     bytes.extend_from_slice(&(payload.len() as u32).to_be_bytes());
     bytes.extend_from_slice(&crc32fast::hash(payload).to_be_bytes());
@@ -21,7 +30,7 @@ pub fn encode_record(offset: u64, payload: &[u8], config: &SystemConfig) -> Resu
     Ok(bytes)
 }
 
-// Ok(None) = clean EOF, torn/partial record or bad CRC (treated as "end of valid data")
+// Ok(None) means clean EOF, torn/partial record or bad CRC treated as end of valid data
 pub fn read_record<R: Read>(
     reader: &mut R,
     config: &SystemConfig,
@@ -69,7 +78,7 @@ mod tests {
         let config = config(1024);
         let encoded = encode_record(42, b"hello", &config).unwrap();
 
-        assert_eq!(encoded.len(), config.record_header_len as usize + 5);
+        assert_eq!(encoded.len(), RECORD_HEADER_LEN as usize + 5);
 
         let mut cursor = encoded.as_slice();
         let record = read_record(&mut cursor, &config).unwrap();

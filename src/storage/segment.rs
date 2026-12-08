@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    config::SystemConfig,
+    config::{SystemConfig, RECORD_HEADER_LEN},
     storage::{
         index::{idx_name, idx_path, load_idx},
         record::read_record,
@@ -43,11 +43,11 @@ pub struct ActiveSegment {
     pub root: PathBuf,
     pub seg_file: File,
     pub idx_file: File,
-    pub base_offset: u64,
-    pub next_offset: u64,
-    pub size: u64,
-    pub since_idx: u64,
-    pub unsynced: u64,
+    pub base_offset: u64, // current offset
+    pub next_offset: u64, // next offset
+    pub size: u64, // bytes in the segment
+    pub since_idx: u64, // bytes appended since last index entry
+    pub unsynced: u64,  // records written since the last fsync
     pub config: Arc<SystemConfig>,
 }
 
@@ -112,7 +112,7 @@ pub fn scan_segment(path: &Path, base: u64, config: &SystemConfig) -> Result<(u6
     let mut pos = 0u64;
     let mut next = base;
     while let Some((off, payload)) = read_record(&mut r, config)? {
-        pos += config.record_header_len + payload.len() as u64;
+        pos += RECORD_HEADER_LEN + payload.len() as u64;
         next = off + 1;
     }
     Ok((pos, next))

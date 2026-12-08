@@ -2,12 +2,13 @@ use std::{env, io, time::Duration};
 
 use dotenvy::dotenv;
 
+pub const RECORD_HEADER_LEN: u64 = 16;
+
 #[derive(Clone, Debug)]
 pub struct SystemConfig {
     // each segment size
     pub segment_max_size: u64, // 1MB
     pub idx_interval_bytes: u64,
-    pub record_header_len: u64, // [offset u64][len u32][crc32 u32]
     pub max_record_len: u32,
 
     // fsync policy (v1: every N records, plus always on segment rotation)
@@ -24,7 +25,6 @@ impl Default for SystemConfig {
         Self {
             segment_max_size: 1_048_576,
             idx_interval_bytes: 4096,
-            record_header_len: 16,
             max_record_len: 16_777_216,
             sync_every_n_records: 1000,
             produce_burst: 100,
@@ -41,7 +41,6 @@ impl SystemConfig {
         let mut config = Self::default();
         config.segment_max_size = read_u64("SEGMENT_MAX_SIZE", config.segment_max_size)?;
         config.idx_interval_bytes = read_u64("IDX_INTERVAL_BYTES", config.idx_interval_bytes)?;
-        config.record_header_len = read_u64("RECORD_HEADER_LEN", config.record_header_len)?;
         config.max_record_len = read_u32("MAX_RECORD_LEN", config.max_record_len)?;
         config.sync_every_n_records =
             read_u64("SYNC_EVERY_N_RECORDS", config.sync_every_n_records)?;
@@ -54,7 +53,6 @@ impl SystemConfig {
 
         if config.segment_max_size == 0
             || config.idx_interval_bytes == 0
-            || config.record_header_len != 16
             || config.max_record_len == 0
         {
             return Err(io::Error::new(
