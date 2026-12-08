@@ -1,9 +1,14 @@
 use std::{
     fs::{self, File, metadata},
-    io::{BufReader, Result, Seek, SeekFrom, Write},
-    path::Path,
+    io::{BufReader, Error, ErrorKind, Result, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
+use crate::config::SystemConfig;
 use crate::storage::{
     index::{idx_path, load_idx, lookup, write_idx_entry},
     record::{encode_record, read_record},
@@ -15,7 +20,67 @@ pub struct Data {
     pub msg: String,
 }
 
-pub fn write_to_seg(seg: &mut ActiveSegment, data: Data) -> Result<u64> {
+pub struct Log {
+    root: PathBuf,
+    segment: Mutex<ActiveSegment>,
+    high_watermark: AtomicU64,
+    config: Arc<SystemConfig>,
+}
+
+impl Log {
+    pub fn open(root: &Path, config: Arc<SystemConfig>) -> Result<Self> {
+        ensure_data_dirs(root)?;
+        let segment = ActiveSegment::open(root, Arc::clone(&config))?;
+        let high_watermark = segment.next_offset;
+        Ok(Self {
+            root: root.to_path_buf(),
+            segment: Mutex::new(segment),
+            high_watermark: AtomicU64::new(high_watermark),
+            config,
+        })
+    }
+
+    pub fn append(&self, data: Data) -> Result<u64> {
+        let mut segment = self
+            .segment
+            .lock()
+            .map_err(|_| Error::new(ErrorKind::Other, "log segment lock poisoned"))?;
+        let offset = write_to_seg(&mut segment, data)?;
+        self.high_watermark
+            .store(segment.next_offset, Ordering::Release);
+        Ok(offset)
+    }
+
+    pub fn read<W: Write>(&self, next: &mut u64, out: &mut W) -> Result<u64> {
+        let high = self.high_watermark.load(Ordering::Acquire);
+        consume_msgs(&self.root, next, high, out, &self.config)
+    }
+
+    pub fn high_watermark(&self) -> u64 {
+        self.high_watermark.load(Ordering::Acquire)
+    }
+
+    pub fn active_segment_base(&self) -> Result<u64> {
+        self.segment
+            .lock()
+            .map(|segment| segment.base_offset)
+            .map_err(|_| Error::new(ErrorKind::Other, "log segment lock poisoned"))
+    }
+
+    pub fn active_segment_size(&self) -> Result<u64> {
+        self.segment
+            .lock()
+            .map(|segment| segment.size)
+            .map_err(|_| Error::new(ErrorKind::Other, "log segment lock poisoned"))
+    }
+}
+
+// write_all() => pushes data to OS buf
+// sync_data() or sync_all() => performs fsync()
+
+// write_to_seg() flow:
+// encode => rotate? => write to index? => append => fsync
+fn write_to_seg(seg: &mut ActiveSegment, data: Data) -> Result<u64> {
     let offset = seg.next_offset;
     let rec = encode_record(offset, data.msg.as_bytes(), &seg.config)?;
 
@@ -42,7 +107,9 @@ pub fn write_to_seg(seg: &mut ActiveSegment, data: Data) -> Result<u64> {
     Ok(offset)
 }
 
-pub fn consume_msgs<W: Write>(
+// consume_msgs() flow:
+// find segment => use index => read from offset to highwatermark
+fn consume_msgs<W: Write>(
     root: &Path,
     next: &mut u64,
     hw: u64,
@@ -116,17 +183,11 @@ mod tests {
         let root = temp_root("append");
         let mut config = crate::config::SystemConfig::default();
         config.idx_interval_bytes = 1;
-        let mut segment = ActiveSegment::open(&root, Arc::new(config)).unwrap();
+        let log = Log::open(&root, Arc::new(config)).unwrap();
 
-        assert_eq!(
-            write_to_seg(&mut segment, Data { msg: "one".into() }).unwrap(),
-            0
-        );
-        assert_eq!(
-            write_to_seg(&mut segment, Data { msg: "two".into() }).unwrap(),
-            1
-        );
-        assert_eq!(segment.next_offset, 2);
+        assert_eq!(log.append(Data { msg: "one".into() }).unwrap(), 0);
+        assert_eq!(log.append(Data { msg: "two".into() }).unwrap(), 1);
+        assert_eq!(log.high_watermark(), 2);
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -136,15 +197,14 @@ mod tests {
         let root = temp_root("consume");
         let mut config = crate::config::SystemConfig::default();
         config.idx_interval_bytes = 1;
-        let config = Arc::new(config);
-        let mut segment = ActiveSegment::open(&root, Arc::clone(&config)).unwrap();
+        let log = Log::open(&root, Arc::new(config)).unwrap();
 
-        write_to_seg(&mut segment, Data { msg: "one".into() }).unwrap();
-        write_to_seg(&mut segment, Data { msg: "two".into() }).unwrap();
+        log.append(Data { msg: "one".into() }).unwrap();
+        log.append(Data { msg: "two".into() }).unwrap();
 
         let mut output = Vec::new();
         let mut next = 0;
-        let delivered = consume_msgs(&root, &mut next, 2, &mut output, &config).unwrap();
+        let delivered = log.read(&mut next, &mut output).unwrap();
 
         assert_eq!(delivered, 2);
         assert_eq!(next, 2);
@@ -158,12 +218,12 @@ mod tests {
         let root = temp_root("oversize");
         let mut config = crate::config::SystemConfig::default();
         config.max_record_len = 3;
-        let mut segment = ActiveSegment::open(&root, Arc::new(config)).unwrap();
+        let log = Log::open(&root, Arc::new(config)).unwrap();
 
-        let error = write_to_seg(&mut segment, Data { msg: "four".into() }).unwrap_err();
+        let error = log.append(Data { msg: "four".into() }).unwrap_err();
 
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-        assert_eq!(segment.next_offset, 0);
+        assert_eq!(log.high_watermark(), 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

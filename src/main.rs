@@ -1,23 +1,29 @@
 // TODO: Add CI using git actions after 1st feature.
+// TODO: TCP server with produce and fetch.
+// TODO: Consumer groups and offset commit.
+// TODO: fsync policies, rotation, retention.
+// TODO: Metrics.
+
+// For Simulation version following are the flows of read and write
+
+// WRITE:
+//  encode → rotate? → index entry? → append (page cache) → fsync every N → hw advances
+
+// READ:
+//  pick segment by base offset → index lookup → seek → skip to offset → read until hw
 
 use std::{
     fs::File,
     io::{BufWriter, Result, Write},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     thread,
     time::Instant,
 };
 
 use streamd::{
     config::SystemConfig,
-    storage::{
-        log::{Data, consume_msgs, ensure_data_dirs, write_to_seg},
-        segment::ActiveSegment,
-    },
+    storage::log::{Data, Log},
 };
 
 // msg for simulation
@@ -32,26 +38,22 @@ proident.\n";
 fn main() -> Result<()> {
     let config = Arc::new(SystemConfig::load()?);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data");
-    ensure_data_dirs(&root)?;
 
     // load segments, validate tail, repair index, continue offsets
-    let mut active = ActiveSegment::open(&root, Arc::clone(&config))?;
+    let log = Arc::new(Log::open(&root, Arc::clone(&config))?);
     println!(
         "startup: segment base={} next_offset={} size={}",
-        active.base_offset, active.next_offset, active.size
+        log.active_segment_base()?,
+        log.high_watermark(),
+        log.active_segment_size()?
     );
-
-    // high watermark => consumers may read offsets < hw
-    // (single node: hw == last offset written + 1)
-    let hw = Arc::new(AtomicU64::new(active.next_offset));
 
     // consumer thread, loops forever
     {
-        let hw = Arc::clone(&hw);
-        let root = root.clone();
-        let config = Arc::clone(&config);
+        let log = Arc::clone(&log);
+        let consumer_poll = config.consumer_poll;
         thread::spawn(move || {
-            if let Err(error) = run_consumer(&root, &hw, &config) {
+            if let Err(error) = run_consumer(log, consumer_poll) {
                 eprintln!("consumer died: {error}");
             }
         });
@@ -63,24 +65,18 @@ fn main() -> Result<()> {
 
     loop {
         for _ in 0..config.produce_burst {
-            write_to_seg(
-                &mut active,
-                Data {
-                    msg: LOREM_IPSUM.to_string(),
-                },
-            )?;
+            log.append(Data {
+                msg: LOREM_IPSUM.to_string(),
+            })?;
             total += 1;
         }
-
-        // publish only AFTER the bytes reached the OS (page cache)
-        hw.store(active.next_offset, Ordering::Release);
 
         if last_report.elapsed() >= std::time::Duration::from_secs(1) {
             println!(
                 "produced={} hw={} active_segment={}",
                 total,
-                hw.load(Ordering::Relaxed),
-                active.base_offset
+                log.high_watermark(),
+                log.active_segment_base()?
             );
             last_report = Instant::now();
         }
@@ -89,19 +85,18 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_consumer(root: &std::path::Path, hw: &AtomicU64, config: &Arc<SystemConfig>) -> Result<()> {
+fn run_consumer(log: Arc<Log>, consumer_poll: std::time::Duration) -> Result<()> {
     let mut next = 0u64;
     let mut consumed = 0u64;
     let mut out = BufWriter::new(File::create("output.log")?);
 
     loop {
-        let high = hw.load(Ordering::Acquire);
-        let count = consume_msgs(root, &mut next, high, &mut out, config)?;
+        let count = log.read(&mut next, &mut out)?;
         out.flush()?;
         consumed += count;
 
         if count == 0 {
-            thread::sleep(config.consumer_poll);
+            thread::sleep(consumer_poll);
         } else if consumed % 1000 < count {
             println!("consumed={} next_offset={}", consumed, next);
         }
