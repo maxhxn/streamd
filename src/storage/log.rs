@@ -122,7 +122,13 @@ fn consume_msgs<W: Write>(
         let segs = list_segments(root)?;
         let i = segs.partition_point(|(base, _)| *base <= *next);
         if i == 0 {
-            break;
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "no segment found for offset {} below high watermark {hw}",
+                    *next
+                ),
+            ));
         }
         let (base, path) = &segs[i - 1];
 
@@ -147,7 +153,14 @@ fn consume_msgs<W: Write>(
         }
 
         if *next == before {
-            break;
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                format!(
+                    "record at offset {} in segment {} is missing, truncated, or corrupt",
+                    *next,
+                    path.display()
+                ),
+            ));
         }
     }
 
@@ -210,6 +223,29 @@ mod tests {
         assert_eq!(next, 2);
         assert_eq!(output, b"onetwo");
 
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn read_reports_corrupt_record() {
+        let root = temp_root("corrupt");
+        let log = Log::open(&root, Arc::new(crate::config::SystemConfig::default())).unwrap();
+        log.append(Data {
+            msg: "payload".into(),
+        })
+        .unwrap();
+
+        let (_, path) = list_segments(&root).unwrap().pop().unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.seek(SeekFrom::Start(crate::config::RECORD_HEADER_LEN))
+            .unwrap();
+        file.write_all(b"X").unwrap();
+        file.sync_all().unwrap();
+
+        let error = log.read(&mut 0, &mut Vec::new()).unwrap_err();
+
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(error.to_string().contains("missing, truncated, or corrupt"));
         std::fs::remove_dir_all(root).unwrap();
     }
 
