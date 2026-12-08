@@ -52,3 +52,61 @@ pub fn read_record<R: Read>(
     }
     Ok(Some((offset, payload)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(max_record_len: u32) -> SystemConfig {
+        SystemConfig {
+            max_record_len,
+            ..SystemConfig::default()
+        }
+    }
+
+    #[test]
+    fn encodes_and_decodes_record() {
+        let config = config(1024);
+        let encoded = encode_record(42, b"hello", &config).unwrap();
+
+        assert_eq!(encoded.len(), config.record_header_len as usize + 5);
+
+        let mut cursor = encoded.as_slice();
+        let record = read_record(&mut cursor, &config).unwrap();
+        assert_eq!(record, Some((42, b"hello".to_vec())));
+    }
+
+    #[test]
+    fn rejects_payload_over_configured_limit() {
+        let config = config(3);
+        let error = encode_record(1, b"four", &config).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn returns_none_for_torn_payload() {
+        let config = config(1024);
+        let mut torn = encode_record(7, b"payload", &config).unwrap();
+        torn.pop();
+
+        let record = read_record(&mut torn.as_slice(), &config).unwrap();
+        assert_eq!(record, None);
+    }
+
+    #[test]
+    fn returns_none_for_bad_crc() {
+        let config = config(1024);
+        let mut encoded = encode_record(9, b"hello", &config).unwrap();
+        let last = encoded.len() - 1;
+        encoded[last] ^= 0xff;
+
+        let record = read_record(&mut encoded.as_slice(), &config).unwrap();
+        assert_eq!(record, None);
+    }
+
+    #[test]
+    fn clean_eof_is_none() {
+        let record = read_record(&mut &[][..], &SystemConfig::default()).unwrap();
+        assert_eq!(record, None);
+    }
+}

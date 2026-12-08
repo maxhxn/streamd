@@ -6,8 +6,10 @@ use std::{
 };
 
 use crate::{
-    config::SystemConfig, storage::{
-        index::{idx_name, idx_path, load_idx}, record::read_record,
+    config::SystemConfig,
+    storage::{
+        index::{idx_name, idx_path, load_idx},
+        record::read_record,
     },
 };
 
@@ -137,4 +139,79 @@ pub fn list_segments(root: &Path) -> Result<Vec<(u64, PathBuf)>> {
     }
     segs.sort_by_key(|(base, _)| *base);
     Ok(segs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "streamd-segment-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn open_fresh_segment_and_rotate() {
+        let root = temp_root("rotate");
+        let mut config = SystemConfig::default();
+        config.idx_interval_bytes = 1;
+        let mut segment = ActiveSegment::open(&root, Arc::new(config)).unwrap();
+
+        assert_eq!(segment.base_offset, 0);
+        assert_eq!(segment.next_offset, 0);
+
+        segment.next_offset = 25;
+        segment.rotate().unwrap();
+        assert_eq!(segment.base_offset, 25);
+        assert_eq!(segment.size, 0);
+        assert_eq!(segment.unsynced, 0);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn list_segments_is_sorted_by_base_offset() {
+        let root = temp_root("sorted");
+        create_file(&root, &seg_name(30), FileType::Segment).unwrap();
+        create_file(&root, &seg_name(10), FileType::Segment).unwrap();
+
+        let segments = list_segments(&root).unwrap();
+        let bases: Vec<u64> = segments.iter().map(|(base, _)| *base).collect();
+        assert_eq!(bases, vec![10, 30]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_segment_finds_valid_length_and_next_offset() {
+        let root = temp_root("scan");
+        let config = SystemConfig::default();
+        let path = seg_path(&root, 0);
+        let mut segment = ActiveSegment::open(&root, Arc::new(config.clone())).unwrap();
+
+        segment
+            .seg_file
+            .write_all(&crate::storage::record::encode_record(0, b"first", &config).unwrap())
+            .unwrap();
+        segment
+            .seg_file
+            .write_all(&crate::storage::record::encode_record(1, b"second", &config).unwrap())
+            .unwrap();
+        segment.seg_file.sync_all().unwrap();
+
+        let (valid_len, next_offset) = scan_segment(&path, 0, &config).unwrap();
+        assert_eq!(next_offset, 2);
+        assert!(valid_len > 32);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

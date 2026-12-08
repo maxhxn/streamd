@@ -92,3 +92,78 @@ pub fn ensure_data_dirs(root: &Path) -> Result<()> {
     fs::create_dir_all(root.join("indexes"))?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn temp_root(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "streamd-log-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        ensure_data_dirs(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn appends_records_and_assigns_sequential_offsets() {
+        let root = temp_root("append");
+        let mut config = crate::config::SystemConfig::default();
+        config.idx_interval_bytes = 1;
+        let mut segment = ActiveSegment::open(&root, Arc::new(config)).unwrap();
+
+        assert_eq!(
+            write_to_seg(&mut segment, Data { msg: "one".into() }).unwrap(),
+            0
+        );
+        assert_eq!(
+            write_to_seg(&mut segment, Data { msg: "two".into() }).unwrap(),
+            1
+        );
+        assert_eq!(segment.next_offset, 2);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn consume_delivers_records_below_high_watermark() {
+        let root = temp_root("consume");
+        let mut config = crate::config::SystemConfig::default();
+        config.idx_interval_bytes = 1;
+        let config = Arc::new(config);
+        let mut segment = ActiveSegment::open(&root, Arc::clone(&config)).unwrap();
+
+        write_to_seg(&mut segment, Data { msg: "one".into() }).unwrap();
+        write_to_seg(&mut segment, Data { msg: "two".into() }).unwrap();
+
+        let mut output = Vec::new();
+        let mut next = 0;
+        let delivered = consume_msgs(&root, &mut next, 2, &mut output, &config).unwrap();
+
+        assert_eq!(delivered, 2);
+        assert_eq!(next, 2);
+        assert_eq!(output, b"onetwo");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn oversize_record_is_rejected() {
+        let root = temp_root("oversize");
+        let mut config = crate::config::SystemConfig::default();
+        config.max_record_len = 3;
+        let mut segment = ActiveSegment::open(&root, Arc::new(config)).unwrap();
+
+        let error = write_to_seg(&mut segment, Data { msg: "four".into() }).unwrap_err();
+
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(segment.next_offset, 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

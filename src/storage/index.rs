@@ -12,7 +12,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-
 pub fn write_idx_entry(idx_file: &mut File, off: &u64, b_pos: &u64) -> Result<()> {
     let mut rec = [0u8; 16];
     rec[..8].copy_from_slice(&off.to_le_bytes());
@@ -67,4 +66,57 @@ pub fn idx_path(root: &Path, base: u64) -> PathBuf {
 
 pub fn idx_name(base: u64) -> String {
     format!("{:020}.index", base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "streamd-index-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn lookup_returns_nearest_prior_entry() {
+        let entries = vec![(10, 100), (20, 300), (30, 500)];
+        assert_eq!(lookup(&entries, 9), 0);
+        assert_eq!(lookup(&entries, 25), 300);
+        assert_eq!(lookup(&entries, 100), 500);
+    }
+
+    #[test]
+    fn missing_index_loads_as_empty() {
+        let dir = temp_dir("missing");
+        let result = load_idx(&dir.join("missing.index"), 100, false).unwrap();
+        assert!(result.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn repair_truncates_entries_past_log_end() {
+        let dir = temp_dir("repair");
+        let path = dir.join("00000000000000000000.index");
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        write_idx_entry(&mut file, &10, &20).unwrap();
+        write_idx_entry(&mut file, &11, &200).unwrap();
+
+        let entries = load_idx(&path, 100, true).unwrap();
+        assert_eq!(entries, vec![(10, 20)]);
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 16);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
