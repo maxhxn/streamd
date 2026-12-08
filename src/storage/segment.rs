@@ -1,12 +1,12 @@
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufReader, Result},
+    io::{BufReader, ErrorKind, Result},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use crate::{
-    config::{SystemConfig, RECORD_HEADER_LEN},
+    config::{RECORD_HEADER_LEN, SystemConfig},
     storage::{
         index::{idx_name, idx_path, load_idx},
         record::read_record,
@@ -33,10 +33,20 @@ pub fn create_file(root: &Path, file_name: &str, file_type: FileType) -> Result<
         FileType::Index => root.join("indexes"),
     };
     fs::create_dir_all(&dir)?;
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join(file_name))
+    let path = dir.join(file_name);
+    let (file, created) = match OpenOptions::new().create_new(true).append(true).open(&path) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            (OpenOptions::new().append(true).open(path)?, false)
+        }
+        Err(error) => return Err(error),
+    };
+
+    if created && matches!(file_type, FileType::Segment) {
+        File::open(&dir)?.sync_all()?;
+    }
+
+    Ok(file)
 }
 
 pub struct ActiveSegment {
@@ -45,9 +55,9 @@ pub struct ActiveSegment {
     pub idx_file: File,
     pub base_offset: u64, // current offset
     pub next_offset: u64, // next offset
-    pub size: u64, // bytes in the segment
-    pub since_idx: u64, // bytes appended since last index entry
-    pub unsynced: u64,  // records written since the last fsync
+    pub size: u64,        // bytes in the segment
+    pub since_idx: u64,   // bytes appended since last index entry
+    pub unsynced: u64,    // records written since the last fsync
     pub config: Arc<SystemConfig>,
 }
 

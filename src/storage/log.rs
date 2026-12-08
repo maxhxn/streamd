@@ -101,6 +101,7 @@ fn write_to_seg(seg: &mut ActiveSegment, data: Data) -> Result<u64> {
     seg.unsynced += 1;
     if seg.config.sync_every_n_records > 0 && seg.unsynced >= seg.config.sync_every_n_records {
         seg.seg_file.sync_data()?;
+        seg.idx_file.sync_data()?;
         seg.unsynced = 0;
     }
 
