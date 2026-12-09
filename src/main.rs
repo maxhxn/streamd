@@ -1,11 +1,3 @@
-// TODO: Add CI using git actions after 1st feature.
-// TODO: TCP server with produce and fetch.
-// TODO: Consumer groups and offset commit.
-// TODO: fsync policies, rotation, retention.
-// TODO: Metrics.
-
-// For Simulation version following are the flows of read and write
-
 // WRITE:
 //  encode → rotate? → index entry? → append (page cache) → fsync every N → hw advances
 
@@ -23,6 +15,7 @@ use std::{
 
 use streamd::{
     config::SystemConfig,
+    consumer::group::ConsumerGroup,
     storage::log::{Data, Log},
 };
 
@@ -51,9 +44,10 @@ fn main() -> Result<()> {
     // consumer thread, loops forever
     {
         let log = Arc::clone(&log);
+        let consumer_root = root.clone();
         let consumer_poll = config.consumer_poll;
         thread::spawn(move || {
-            if let Err(error) = run_consumer(log, consumer_poll) {
+            if let Err(error) = run_consumer(log, consumer_root, consumer_poll) {
                 eprintln!("consumer died: {error}");
             }
         });
@@ -85,19 +79,28 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_consumer(log: Arc<Log>, consumer_poll: std::time::Duration) -> Result<()> {
-    let mut next = 0u64;
+fn run_consumer(log: Arc<Log>, root: PathBuf, consumer_poll: std::time::Duration) -> Result<()> {
+    let mut group = ConsumerGroup::open(&root, "simulation", "events")?;
+    let mut next = group.next_offset();
     let mut consumed = 0u64;
     let mut out = BufWriter::new(File::create("output.log")?);
 
+    println!("consumer startup: committed_offset={}", next);
+
     loop {
         let count = log.read(&mut next, &mut out)?;
-        out.flush()?;
-        consumed += count;
-
         if count == 0 {
             thread::sleep(consumer_poll);
-        } else if consumed % 1000 < count {
+            continue;
+        }
+
+        // Process the batch into output.log first. Only then advance and commit.
+        out.flush()?;
+        group.advance(next);
+        group.commit()?;
+
+        consumed += count;
+        if consumed % 1000 < count {
             println!("consumed={} next_offset={}", consumed, next);
         }
     }
